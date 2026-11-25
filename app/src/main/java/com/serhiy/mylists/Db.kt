@@ -1,0 +1,104 @@
+package com.serhiy.mylists
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class Tbl(val id: Long, val name: String)
+data class Fld(val id: Long, val name: String, val type: String) // type: text | image | date | link
+data class Rec(val id: Long, val values: Map<Long, String>)
+
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "mydb.db", null, 1) {
+
+    override fun onCreate(d: SQLiteDatabase) {
+        d.execSQL("CREATE TABLE tbl(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+        d.execSQL("CREATE TABLE fld(id INTEGER PRIMARY KEY AUTOINCREMENT, tid INTEGER, name TEXT, type TEXT)")
+        d.execSQL("CREATE TABLE rec(id INTEGER PRIMARY KEY AUTOINCREMENT, tid INTEGER)")
+        d.execSQL("CREATE TABLE cell(rid INTEGER, fid INTEGER, v TEXT, PRIMARY KEY(rid, fid))")
+    }
+
+    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+
+    fun tables(): List<Tbl> =
+        readableDatabase.rawQuery("SELECT id,name FROM tbl ORDER BY name", null).use { c ->
+            val l = ArrayList<Tbl>()
+            while (c.moveToNext()) l.add(Tbl(c.getLong(0), c.getString(1)))
+            l
+        }
+
+    fun fields(tid: Long): List<Fld> =
+        readableDatabase.rawQuery(
+            "SELECT id,name,type FROM fld WHERE tid=? ORDER BY id", arrayOf(tid.toString())
+        ).use { c ->
+            val l = ArrayList<Fld>()
+            while (c.moveToNext()) l.add(Fld(c.getLong(0), c.getString(1), c.getString(2)))
+            l
+        }
+
+    fun addTable(name: String, fields: List<Pair<String, String>>) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            val tid = d.insert("tbl", null, ContentValues().apply { put("name", name) })
+            for ((n, t) in fields) {
+                d.insert("fld", null, ContentValues().apply {
+                    put("tid", tid); put("name", n); put("type", t)
+                })
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    fun deleteTable(tid: Long) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            d.execSQL("DELETE FROM cell WHERE rid IN (SELECT id FROM rec WHERE tid=$tid)")
+            d.execSQL("DELETE FROM rec WHERE tid=$tid")
+            d.execSQL("DELETE FROM fld WHERE tid=$tid")
+            d.execSQL("DELETE FROM tbl WHERE id=$tid")
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    fun records(tid: Long): List<Rec> {
+        val map = LinkedHashMap<Long, MutableMap<Long, String>>()
+        readableDatabase.rawQuery(
+            "SELECT id FROM rec WHERE tid=? ORDER BY id DESC", arrayOf(tid.toString())
+        ).use { c -> while (c.moveToNext()) map[c.getLong(0)] = mutableMapOf() }
+        readableDatabase.rawQuery(
+            "SELECT x.rid,x.fid,x.v FROM cell x JOIN rec r ON r.id=x.rid WHERE r.tid=?",
+            arrayOf(tid.toString())
+        ).use { c ->
+            while (c.moveToNext()) map[c.getLong(0)]?.put(c.getLong(1), c.getString(2) ?: "")
+        }
+        return map.map { Rec(it.key, it.value) }
+    }
+
+    fun saveRecord(tid: Long, rid: Long?, values: Map<Long, String>) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            val id = rid ?: d.insert("rec", null, ContentValues().apply { put("tid", tid) })
+            for ((fid, v) in values) {
+                d.insertWithOnConflict("cell", null, ContentValues().apply {
+                    put("rid", id); put("fid", fid); put("v", v)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    fun deleteRecord(rid: Long) {
+        val d = writableDatabase
+        d.execSQL("DELETE FROM cell WHERE rid=$rid")
+        d.execSQL("DELETE FROM rec WHERE id=$rid")
+    }
+}
