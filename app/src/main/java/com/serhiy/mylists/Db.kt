@@ -5,46 +5,80 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class Tbl(val id: Long, val name: String)
-data class Fld(val id: Long, val name: String, val type: String) // type: text | image | date | link
+data class Tbl(val id: Long, val name: String, val color: Int) // color = ARGB, 0 = default
+data class Fld(val id: Long, val name: String, val type: String) // type: text | note | image | date | link
 data class Rec(val id: Long, val values: Map<Long, String>)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "mydb.db", null, 1) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "mydb.db", null, 3) {
 
     override fun onCreate(d: SQLiteDatabase) {
-        d.execSQL("CREATE TABLE tbl(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
-        d.execSQL("CREATE TABLE fld(id INTEGER PRIMARY KEY AUTOINCREMENT, tid INTEGER, name TEXT, type TEXT)")
+        d.execSQL("CREATE TABLE tbl(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, color INTEGER)")
+        d.execSQL("CREATE TABLE fld(id INTEGER PRIMARY KEY AUTOINCREMENT, tid INTEGER, name TEXT, type TEXT, pos INTEGER)")
         d.execSQL("CREATE TABLE rec(id INTEGER PRIMARY KEY AUTOINCREMENT, tid INTEGER)")
         d.execSQL("CREATE TABLE cell(rid INTEGER, fid INTEGER, v TEXT, PRIMARY KEY(rid, fid))")
     }
 
-    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) d.execSQL("ALTER TABLE tbl ADD COLUMN color INTEGER")
+        if (o < 3) {
+            d.execSQL("ALTER TABLE fld ADD COLUMN pos INTEGER")
+            d.execSQL("UPDATE fld SET pos = id")
+        }
+    }
 
     fun tables(): List<Tbl> =
-        readableDatabase.rawQuery("SELECT id,name FROM tbl ORDER BY name", null).use { c ->
+        readableDatabase.rawQuery("SELECT id,name,color FROM tbl ORDER BY name", null).use { c ->
             val l = ArrayList<Tbl>()
-            while (c.moveToNext()) l.add(Tbl(c.getLong(0), c.getString(1)))
+            while (c.moveToNext()) l.add(Tbl(c.getLong(0), c.getString(1), c.getInt(2)))
             l
         }
 
     fun fields(tid: Long): List<Fld> =
         readableDatabase.rawQuery(
-            "SELECT id,name,type FROM fld WHERE tid=? ORDER BY id", arrayOf(tid.toString())
+            "SELECT id,name,type FROM fld WHERE tid=? ORDER BY pos, id", arrayOf(tid.toString())
         ).use { c ->
             val l = ArrayList<Fld>()
             while (c.moveToNext()) l.add(Fld(c.getLong(0), c.getString(1), c.getString(2)))
             l
         }
 
-    fun addTable(name: String, fields: List<Pair<String, String>>) {
+    fun addTable(name: String, color: Int, fields: List<Pair<String, String>>) {
         val d = writableDatabase
         d.beginTransaction()
         try {
-            val tid = d.insert("tbl", null, ContentValues().apply { put("name", name) })
-            for ((n, t) in fields) {
+            val tid = d.insert("tbl", null, ContentValues().apply { put("name", name); put("color", color) })
+            for ((idx, nt) in fields.withIndex()) {
+                val (n, t) = nt
                 d.insert("fld", null, ContentValues().apply {
-                    put("tid", tid); put("name", n); put("type", t)
+                    put("tid", tid); put("name", n); put("type", t); put("pos", idx)
                 })
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    /** fields: (existing field id or null for a new field, name, type). Fields missing from the list are deleted with their data. */
+    fun updateTable(tid: Long, name: String, color: Int, fields: List<Triple<Long?, String, String>>) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            d.update("tbl", ContentValues().apply { put("name", name); put("color", color) }, "id=?", arrayOf(tid.toString()))
+            val keep = fields.mapNotNull { it.first }
+            for (f in fields(tid)) {
+                if (f.id !in keep) {
+                    d.execSQL("DELETE FROM cell WHERE fid=${f.id}")
+                    d.execSQL("DELETE FROM fld WHERE id=${f.id}")
+                }
+            }
+            for ((pos, ent) in fields.withIndex()) {
+                val (id, n, t) = ent
+                if (id == null) {
+                    d.insert("fld", null, ContentValues().apply { put("tid", tid); put("name", n); put("type", t); put("pos", pos) })
+                } else {
+                    d.update("fld", ContentValues().apply { put("name", n); put("type", t); put("pos", pos) }, "id=?", arrayOf(id.toString()))
+                }
             }
             d.setTransactionSuccessful()
         } finally {
